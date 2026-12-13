@@ -1,0 +1,46 @@
+name: Agent Ratchet
+description: Compare PR snapshots and retain the review receipt
+inputs:
+  base:
+    description: Base commit SHA
+    default: ${{ github.event.pull_request.base.sha }}
+  head:
+    description: Head commit SHA
+    default: ${{ github.event.pull_request.head.sha }}
+outputs:
+  verdict:
+    description: PASS, HOLD or FAIL
+    value: ${{ steps.check.outputs.verdict }}
+runs:
+  using: composite
+  steps:
+    - id: check
+      shell: bash
+      env:
+        BASE: ${{ inputs.base }}
+        HEAD_SHA: ${{ inputs.head }}
+      run: |
+        set -euo pipefail
+        [[ "$BASE" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+        receipt="$(mktemp -d "$RUNNER_TEMP/ratchet.XXXXXXXX")/ratchet-receipt.json"
+        echo "receipt=$receipt" >> "$GITHUB_OUTPUT"
+        status=0
+        node "$GITHUB_ACTION_PATH/bin/agent-ratchet.mjs" check --base "$BASE" --target "$HEAD_SHA" --out "$receipt" > /dev/null || status=$?
+        node --input-type=module - "$receipt" "$status" <<'NODE'
+        import fs from "node:fs";
+        const r = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+        if (r.exit_code !== Number(process.argv[3])) throw Error("Receipt mismatch");
+        fs.appendFileSync(process.env.GITHUB_OUTPUT, "verdict=" + r.verdict + "\n");
+        fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
+          "### Agent Ratchet · " + r.verdict + "\n\n" +
+          r.summary.files_changed + " changed files · " + r.summary.fail_count + " failures · " +
+          r.summary.hold_count + " holds\n\nSee the JSON artifact for details.\n");
+        NODE
+        exit "$status"
+    - name: Save receipt even on a blocked change
+      if: ${{ always() && steps.check.outputs.receipt != '' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      with:
+        name: ratchet-receipt
+        path: ${{ steps.check.outputs.receipt }}
+        if-no-files-found: error

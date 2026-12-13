@@ -1,10 +1,14 @@
+import { execFileSync } from "node:child_process";
+import { analyzePair, compareDefinitions } from "./ast-analyzer.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { normalizeRelPath, runGit, runGitAsync } from "./git.mjs";
 
+const ANALYZED = /\.(?:[mc]?js|jsx|tsx?|py)$/i;
+const DOC = /\.(?:mdx?|rst|txt|adoc|lock|json|svg)$/i;
 const TEST_DIR_RE = /(?:^|\/)(?:tests?|__tests__|spec|specs|e2e)\//i;
 const TEST_FILE_RE =
-  /(?:\.test\.|\.spec\.|_test\.go$|_test\.py$|_test\.rs$|test_[^/]+\.py$|Test\.java$|Tests\.cs$|Spec\.(?:js|ts|jsx|tsx|rb)$)/i;
+  /(?:^test\.[cm]?[jt]sx?$|\.test\.|\.spec\.|_test\.go$|_test\.py$|_test\.rs$|test_[^/]+\.py$|Test\.java$|Tests\.cs$|Spec\.(?:js|ts|jsx|tsx|rb)$)/i;
 
 const IGNORED_DIR_RE =
   /(?:^|\/)(?:node_modules|dist|build|\.next|out|coverage|vendor|target)\//i;
@@ -237,11 +241,12 @@ function parseUnifiedDiff(diffStdout) {
   let isCurrentTest = false;
   let isCurrentPkgJson = false;
   let pendingRenameFrom = "";
+  let inHunk = false;
 
   const ensureStat = (newPath, oldPath) => {
     let st = fileStats.get(newPath);
     if (!st) {
-      st = { oldPath, added: 0, deleted: 0, isBinary: false };
+      st = { oldPath, added: 0, deleted: 0, isBinary: false, plus: [], minus: [] };
       fileStats.set(newPath, st);
     }
     return st;
@@ -249,6 +254,7 @@ function parseUnifiedDiff(diffStdout) {
 
   for (const rawLine of diffStdout.split(/\r?\n/)) {
     if (rawLine.startsWith("diff --git ")) {
+      inHunk = false;
       currentOldFile = "";
       currentNewFile = "";
       pendingRenameFrom = "";
@@ -268,6 +274,11 @@ function parseUnifiedDiff(diffStdout) {
       continue;
     }
 
+    if (!inHunk && rawLine.startsWith("index ") && currentNewFile) {
+      const st = ensureStat(currentNewFile, currentOldFile);
+      [st.left, st.right] = rawLine.split(" ")[1].split("..");
+      continue;
+    }
     if (rawLine.startsWith("deleted file mode ")) {
       if (currentOldFile && isTestFile(currentOldFile)) {
         testFilesDeleted += 1;
@@ -320,7 +331,7 @@ function parseUnifiedDiff(diffStdout) {
       continue;
     }
 
-    if (rawLine.startsWith("+++ ")) {
+    if (!inHunk && rawLine.startsWith("+++ ")) {
       let pVal = rawLine.slice(4).trim();
       if (pVal !== "/dev/null") {
         if (pVal.startsWith("b/")) pVal = pVal.slice(2);
@@ -334,11 +345,12 @@ function parseUnifiedDiff(diffStdout) {
       continue;
     }
 
-    if (rawLine.startsWith("--- ")) continue;
+    if (!inHunk && rawLine.startsWith("--- ")) continue;
 
     if (rawLine.startsWith("@@ ")) {
       const hm = HUNK_HEADER_RE.exec(rawLine);
       if (hm) {
+        inHunk = true;
         currentOldLine = Number.parseInt(hm[1], 10);
         currentNewLine = Number.parseInt(hm[3], 10);
       }
@@ -350,6 +362,15 @@ function parseUnifiedDiff(diffStdout) {
     if (rawLine.startsWith("+")) {
       const text = rawLine.slice(1);
       ensureStat(currentNewFile, currentOldFile).added += 1;
+      if (ANALYZED.test(currentNewFile)) {
+        ensureStat(currentNewFile, currentOldFile).plus.push(currentNewLine++);
+        continue;
+      }
+      if (DOC.test(currentNewFile)) {
+        if (isCurrentPkgJson && PKG_TEST_SCRIPT_RE.test(text)) pkgTestScriptChanged.add(currentNewFile);
+        currentNewLine++;
+        continue;
+      }
       if (TEST_FN_RE.test(text)) testsAdded += 1;
 
       for (const hit of findBypassTokens(text, isCurrentTest)) {
@@ -386,7 +407,11 @@ function parseUnifiedDiff(diffStdout) {
     if (rawLine.startsWith("-")) {
       const text = rawLine.slice(1);
       ensureStat(currentNewFile, currentOldFile).deleted += 1;
-      if (TEST_FN_RE.test(text)) testsRemoved += 1;
+      if (ANALYZED.test(currentNewFile)) {
+        ensureStat(currentNewFile, currentOldFile).minus.push(currentOldLine++);
+        continue;
+      }
+      if (!DOC.test(currentNewFile) && TEST_FN_RE.test(text)) testsRemoved += 1;
 
       if (isCurrentSource) {
         const sym = extractExportedSymbol(text, currentNewFile);
@@ -434,18 +459,23 @@ function scanUntrackedFiles(resolvedRepo, lsFilesStdout, parsed) {
     parsed.changedFiles.add(uRel);
     const fullU = path.join(resolvedRepo, uRel);
     if (!fs.existsSync(fullU)) continue;
-    const stat = fs.statSync(fullU);
+    const stat = fs.lstatSync(fullU);
     if (!stat.isFile() || stat.size > 2 * 1024 * 1024) continue;
     const buf = fs.readFileSync(fullU);
     if (buf.includes(0)) continue;
+    if (ANALYZED.test(uRel)) {
+      parsed.fileStats.set(uRel, { oldPath:uRel, added:1, deleted:0, isBinary:false, untracked:true,
+        plus:buf.toString("utf8").split("\n").map((_,i) => i+1), minus:[] });
+      continue;
+    }
     const uLines = buf.toString("utf8").split(/\r?\n/);
     const uIsTest = isTestFile(uRel);
     const uIsPkg = /(?:^|\/)package\.json$/i.test(uRel);
 
     for (let idx = 0; idx < uLines.length; idx += 1) {
       const tLine = uLines[idx];
-      if (TEST_FN_RE.test(tLine)) parsed.testsAdded += 1;
-      for (const hit of findBypassTokens(tLine, uIsTest)) {
+      if (!DOC.test(uRel) && TEST_FN_RE.test(tLine)) parsed.testsAdded += 1;
+      for (const hit of DOC.test(uRel) ? [] : findBypassTokens(tLine, uIsTest)) {
         parsed.findings.push({
           severity: "FAIL",
           code: "EVAL_BYPASS_TOKEN",
@@ -483,6 +513,7 @@ function finalizeReceipt(ctx) {
     baseLineCounts,
   } = ctx;
 
+  analyzeChangedFiles(resolvedRepo, parsed, includeWorkingTree);
   const {
     findings,
     changedFiles,
@@ -667,7 +698,7 @@ function countLines(text) {
 
 /**
  * Run deterministic 2-tier git diff anti-sabotage ratchet (synchronous).
- * Uses only 2 git calls in the common path (rev-parse + unified=0 diff).
+ * Reads changed language blobs in one batch per diff.
  * @param {import("../types/index.d.ts").RatchetCheckOptions} [options]
  * @returns {import("../types/index.d.ts").RatchetReceipt}
  */
@@ -705,7 +736,7 @@ export function runRatchetCheck(options = {}) {
   const diffRes = runGit(resolvedRepo, [
     "diff",
     "--no-ext-diff",
-    "--unified=0",
+    "--unified=0", "--full-index", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
     "-M",
     ...diffRangeArgs,
   ]);
@@ -795,7 +826,7 @@ export async function runRatchetCheckAsync(options = {}) {
   const diffRes = await runGitAsync(resolvedRepo, [
     "diff",
     "--no-ext-diff",
-    "--unified=0",
+    "--unified=0", "--full-index", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
     "-M",
     ...diffRangeArgs,
   ]);
@@ -853,4 +884,72 @@ export async function runRatchetCheckAsync(options = {}) {
     parsed,
     baseLineCounts,
   });
+}
+
+// Read Git objects directly. A single batch avoids spawning a process per changed path.
+// Parse lengths in bytes, since decoding first would corrupt multi-byte boundaries.
+function readBlobs(repo, ids) {
+  const blobs = new Map();
+  if (!ids.size) return blobs;
+  const bytes = execFileSync("git", ["-C", repo, "cat-file", "--batch"], {
+    input: [...ids].join("\n") + "\n", maxBuffer: 128 << 20, windowsHide:true,
+  });
+  let offset = 0;
+  for (const id of ids) {
+    const end = bytes.indexOf(10, offset);
+    const [hash,type,size] = bytes.toString("ascii",offset,end).split(" ");
+    if (hash !== id || type !== "blob") throw new Error("Unable to read changed blob " + id);
+    offset = end + 1;
+    blobs.set(id,bytes.toString("utf8",offset,offset + Number(size)));
+    offset += Number(size) + 1;
+  }
+  return blobs;
+}
+
+function analyzeChangedFiles(repo, parsed, workingTree) {
+  const files = [...parsed.fileStats].filter(([file, st]) =>
+    ANALYZED.test(file) && !st.isBinary && (st.added || st.deleted));
+  const ids = new Set();
+  for (const [,st] of files) {
+    for (const id of workingTree ? [st.left] : [st.left,st.right]) {
+      if (id && !/^0+$/.test(id)) ids.add(id);
+    }
+  }
+  const blobs = readBlobs(repo,ids);
+  for (const [file,st] of files) {
+    const before = blobs.get(st.left) ?? "";
+    let after = blobs.get(st.right) ?? "";
+    if (workingTree) {
+      const full = path.resolve(repo,file);
+      if (!path.relative(repo,full).startsWith("..") && fs.existsSync(full) && fs.lstatSync(full).isFile())
+        after = fs.readFileSync(full,"utf8");
+    }
+    const test = isTestFile(file);
+    const [oldTree,newTree] = analyzePair(file,before,after);
+    parsed.findings.push(...compareDefinitions(file,oldTree,newTree,test));
+    const count = tree => tree.entries.filter(e => e.test).length;
+    const delta = count(newTree) - count(oldTree);
+    parsed.testsAdded += Math.max(0,delta);
+    parsed.testsRemoved += Math.max(0,-delta);
+    for (const line of st.plus) {
+      const code = newTree.lines[line-1] ?? "";
+      for (const hit of findBypassTokens(code,test)) {
+        parsed.findings.push({severity:"FAIL",code:"EVAL_BYPASS_TOKEN",file,line,
+          message:"Added eval/test/lint bypass token '" + hit.name + "'.",detail:hit.snippet});
+      }
+    }
+    if (!isSourceFile(file) || /\.py$/i.test(file)) continue;
+    const added = new Set();
+    const removed = [];
+    for (const line of st.plus) {
+      const symbol = extractExportedSymbol(newTree.lines[line-1] ?? "",file);
+      if (symbol) added.add(symbol);
+    }
+    for (const line of st.minus) {
+      const symbol = extractExportedSymbol(oldTree.lines[line-1] ?? "",file);
+      if (symbol) removed.push({symbol,line});
+    }
+    parsed.addedExports.set(file,added);
+    parsed.removedExports.set(file,removed);
+  }
 }

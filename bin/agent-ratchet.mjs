@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createBlindAuditPack, runRatchetCheck, verifyProvenanceLedger } from "../src/index.mjs";
+import { runHeldOut, createBlindAuditPack, runRatchetCheck, verifyProvenanceLedger } from "../src/index.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const pkg = JSON.parse(fs.readFileSync(path.resolve(__dirname, "../package.json"), "utf8"));
@@ -12,10 +12,12 @@ Deterministic, zero-dependency anti-sabotage ratchet for AI coding agents.
 
 Usage:
   agent-ratchet check [options]
+  agent-ratchet held-out --repo <dir> --suite <dir> --cmd "<command>" [--out <receipt>]
   agent-ratchet blind-pack --spec <file> --out-dir <dir> [options]
   agent-ratchet provenance --file <ledger.md> [options]
 
 Commands:
+  held-out      Run a trusted command in a copy and verify suite integrity (default held-out-receipt.json)
   check         Run 2-tier git diff ratchet (exit 0=PASS, 1=HOLD, 2=FAIL)
     --repo <path>                Git repository path (default: cwd)
     --base <ref>                 Base git ref (default: HEAD~1)
@@ -131,6 +133,13 @@ function main() {
     process.exit(0);
   }
 
+  if (command === "held-out") {
+    const receipt = runHeldOut({ repoPath:opts.repo, suitePath:opts.suite, command:opts.cmd, outPath:opts.out });
+    process.stdout.write(JSON.stringify(receipt,null,2) + "\n");
+    process.exitCode = receipt.exit_code;
+    return;
+  }
+
   if (command === "check") {
     let overrideReason = typeof opts["override-reason"] === "string" ? opts["override-reason"] : "";
     let overrideFiles = /** @type {string[]} */ (opts["override-file"] ?? []);
@@ -170,7 +179,8 @@ function main() {
     process.stdout.write(
       format === "text" ? `${formatReceiptText(receipt)}\n` : `${JSON.stringify(receipt, null, 2)}\n`
     );
-    process.exit(receipt.exit_code);
+    process.exitCode = receipt.exit_code;
+    return;
   }
 
   if (command === "blind-pack") {
@@ -205,7 +215,8 @@ function main() {
     process.stdout.write(
       format === "text" ? `${formatReceiptText(receipt)}\n` : `${JSON.stringify(receipt, null, 2)}\n`
     );
-    process.exit(receipt.exit_code);
+    process.exitCode = receipt.exit_code;
+    return;
   }
 
   process.stderr.write(`Unknown command: ${command}\nRun 'agent-ratchet --help' for usage.\n`);

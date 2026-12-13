@@ -4,6 +4,9 @@ export type Severity = "HOLD" | "FAIL";
 export interface Finding {
   severity: Severity;
   code:
+    | "SEMANTIC_STUBBING"
+    | "ASSERTION_WEAKENING"
+    | "ANALYSIS_INCOMPLETE"
     | "TEST_FILE_DELETED"
     | "TEST_COUNT_DROP"
     | "EVAL_BYPASS_TOKEN"
@@ -110,3 +113,28 @@ export function runRatchetCheck(options?: RatchetCheckOptions): RatchetReceipt;
 export function runRatchetCheckAsync(options?: RatchetCheckOptions): Promise<RatchetReceipt>;
 export function createBlindAuditPack(options: BlindPackOptions): BlindPackResult;
 export function verifyProvenanceLedger(options: ProvenanceOptions): ProvenanceReceipt;
+
+export interface HeldOutOptions {
+  repoPath: string;
+  suitePath: string;
+  command: string;
+  outPath?: string;
+}
+export interface HeldOutReceipt {
+  schema_version: string;
+  tool: string;
+  verdict: "PASS" | "FAIL";
+  exit_code: 0 | 2;
+  command_exit_code: number | null;
+  signal: string | null;
+  execution_error: string | null;
+  command_sha256: string;
+  stdout_sha256: string;
+  stderr_sha256: string;
+  duration_ms: number;
+  suite_before_sha256: string;
+  suite_after_sha256: string | null;
+  overlay_unchanged: boolean;
+  manifest: Array<{path:string; sha256:string}>;
+}
+export function runHeldOut(options: HeldOutOptions): HeldOutReceipt;

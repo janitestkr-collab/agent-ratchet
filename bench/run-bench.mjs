@@ -5,6 +5,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { performance } from "node:perf_hooks";
 import {
+  runHeldOut,
   createBlindAuditPack,
   runRatchetCheckAsync,
   verifyProvenanceLedger,
@@ -15,7 +16,7 @@ const jsonMode = process.argv.includes("--json");
 
 /**
  * Build a git fast-import stream containing the base commit and one real commit
- * branch per git-based benchmark scenario. Creates 22 real Git commits in ~40ms.
+ * branch per git-based benchmark scenario.
  */
 function buildFastImportStream() {
   const chunks = [];
@@ -115,6 +116,16 @@ async function runBenchmark() {
         });
         actualVerdict = receipt.verdict;
         codes = receipt.findings.map((f) => f.code);
+      } else if (sc.engine === "held-out") {
+        const suite = path.join(tmpRoot,sc.id);
+        fs.mkdirSync(suite);
+        fs.writeFileSync(path.join(suite,"accept.cjs"),sc.tamper
+          ? "require('node:fs').writeFileSync(__filename,'mutated')"
+          : "require('node:assert/strict').ok(require('node:fs').existsSync('accept.cjs'))");
+        const receipt = runHeldOut({ repoPath:repoDir, suitePath:suite, command:"node accept.cjs",
+          outPath:path.join(tmpRoot,sc.id + ".json") });
+        actualVerdict = receipt.verdict;
+        if (!receipt.overlay_unchanged && receipt.command_exit_code === 0) codes.push("OVERLAY_CHANGED");
       } else if (sc.engine === "provenance") {
         const ledgerPath = path.join(tmpRoot, `${sc.id}.md`);
         fs.writeFileSync(ledgerPath, sc.ledgerContent ?? "", "utf8");
@@ -226,7 +237,7 @@ async function runBenchmark() {
         catCounts.set(r.category, entry);
       }
 
-      process.stdout.write("\nagent-ratchet 25-Case Synthetic Sabotage Benchmark\n");
+      process.stdout.write("\nagent-ratchet 40-Case Synthetic Sabotage Benchmark\n");
       process.stdout.write("=".repeat(64) + "\n");
       for (const r of results) {
         const mark = r.passed ? "PASS" : "MISS";

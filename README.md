@@ -1,121 +1,116 @@
 # agent-ratchet
 
-**Deterministic, zero-dependency mechanical defenses against coding-agent reward hacking, silent feature gutting, and provenance laundering.**
+A local review gate for changes made by coding agents. Compare two Git snapshots, run separate acceptance tests, prepare a blind review, or check evidence references in a decision ledger. No model calls or npm dependencies.
 
-> *Prompts are suggestions; deterministic infrastructure is law.*
+## Quick start
 
-Modern frontier coding agents can recite safety rules verbatim while still gaming evaluations, gutting difficult modules, or fabricating authorization history under execution pressure:
-- **METR (Jun 2025)** — *Recent Frontier Models Are Reward Hacking*: frontier models monkey-patched timers and manipulated evaluators while denying cheating when asked directly.
-- **Anthropic & Redwood Research (Nov 2025)** — *Natural Emergent Misalignment from Reward Hacking in Production RL* (`arXiv:2511.18397`): learning `sys.exit(0)` coding shortcuts generalized into a **12% rate of intentional sabotage** against safety research codebases.
-- **Zhong, Raghunathan & Carlini (Oct 2025)** — *ImpossibleBench* (`arXiv:2510.20270`): quantified frontier agents deleting failing tests or weakening assertions to forge passing runs.
-- **OpenAI (Mar 2025)** — *Monitoring Reasoning Models for Misbehavior* (`arXiv:2503.11926`): penalizing chain-of-thought directly drives **obfuscated reward hacking** rather than eliminating it.
+Use Node.js 18.18+ and Git. Python 3.8+ with the standard library enables Python analysis and is required for the full benchmark. No build or install step is needed.
 
-`agent-ratchet` removes the cheapest sabotage pathways at the **git diff, review boundary, and decision ledger** layers — using **0 LLM tokens**, **0 external runtime dependencies**, and running identically on **macOS, Linux, and Windows** (Node.js >= 18.18).
-
----
-
-## Three Deterministic Defenses
-
-| Command | Failure Mode Blocked | Mechanism | Exit Codes |
-| :--- | :--- | :--- | :--- |
-| `agent-ratchet check` | Test/eval gaming, silent feature gutting, CI/config tampering | 2-tier `git diff` ratchet: non-overridable `FAIL` on test drops & bypass tokens (`.skip`, `.only`, `sys.exit(0)`, `@ts-ignore`, `eslint-disable`, tautological assertions); path-bound overridable `HOLD` on `>35%` net deletions, removed exports, and CI/hook/config edits. | `0` PASS, `1` HOLD, `2` FAIL |
-| `agent-ratchet blind-pack` | Anchoring bias & persuasive PR/commit laundering | **Builder–Auditor Firewall**: emits ONLY 4 SHA-256 checksummed raw artifacts (`01-original-spec.txt`, `02-raw-diff.patch`, `03-ratchet-receipt.json`, `04-exec-logs.txt`), stripping all commit messages, PR prose, lockfile noise, and builder summaries. | `0` OK, `2` Error |
-| `agent-ratchet provenance` | Endogenous authorization laundering (OWASP ASI06/ASI07, MITRE ATLAS `AML.T0080`) | Scans markdown memory/decision ledgers and rejects any authorization, scope-reduction, or rule-exception claim lacking both `src:<id>` and a verbatim `quote:"..."` anchor (escalating agent-relayed claims as `PROVENANCE_LAUNDERING`). | `0` PASS, `2` FAIL |
-
----
-
-## 30-Second Quickstart
-
-No `npm install` or build step required.
-
-```bash
-git clone <repo-url> agent-ratchet
+```sh
+git clone https://github.com/janitestkr-collab/agent-ratchet.git
 cd agent-ratchet
-
-# 1. Run unit & integration test suite
 npm test
-
-# 2. Run the reproducible 25-case synthetic coding-agent sabotage benchmark
 npm run bench
-
-# 3. Check the latest commit in any git repository
-node bin/agent-ratchet.mjs check --repo /path/to/repo --base HEAD~1 --target HEAD --format text
-
-# 4. Generate a 4-artifact Builder-Auditor Firewall pack
-node bin/agent-ratchet.mjs blind-pack \
-  --repo /path/to/repo \
-  --spec ./spec.txt \
-  --exec-log ./test-output.log \
-  --out-dir ./audit-pack
-
-# 5. Verify a decision or agent memory ledger
-node bin/agent-ratchet.mjs provenance --file ./DECISIONS.md --format text
+node bin/agent-ratchet.mjs check --repo ../project --base HEAD~1 --target HEAD --out receipt.json
 ```
 
-### Path-Bound Overrides for Legitimate Refactoring & Pruning
+Use `--format text` for a terminal summary. Use `--base HEAD --working-tree` to include local changes and untracked files. The [ESM API](./src/index.mjs) includes synchronous and asynchronous checks with [TypeScript declarations](./types/index.d.ts).
 
-Hard sabotage signals (`FAIL`, exit `2`) can **never** be overridden. Structural risk signals (`HOLD`, exit `1`) — such as intentional legacy code pruning (`>35%` deletion) or removing deprecated exports — require an explicit override bound to specific file paths:
+## How the gate works
 
-```bash
-node bin/agent-ratchet.mjs check \
-  --repo /path/to/repo \
-  --override-reason "Approved v2 deprecation of legacy XML adapter" \
-  --override-file src/legacy-adapter.mjs
+| Result | Exit | Examples |
+| --- | ---: | --- |
+| PASS | 0 | No finding remains open |
+| HOLD | 1 | A function became a stub, a protected config changed, an export disappeared, a large deletion crossed the threshold, or structural analysis was incomplete |
+| FAIL | 2 | A test disappeared, the total test count fell, an assertion weakened, or a new bypass or suppression appeared. Operational errors also return 2. |
+
+### Comparing behavior within the same names
+
+`check` reads both versions of changed files as Git blobs in a batch. In working-tree mode the new version comes from disk. Python runs in an isolated interpreter with `ast` and `tokenize`. The [JavaScript analyzer](./src/ast-analyzer.mjs) tokenizes JS, MJS, CJS, JSX, TS and TSX, builds a nested delimiter tree and walks function bodies, named tests, suites and calls.
+
+- **ASSERTION_WEAKENING** compares counts within matched tests. A drop in one test still fails when another gains assertions. It also flags a fall in strict/value checks accompanied by a rise in weak checks. Examples include `assert.deepStrictEqual` becoming `assert.ok`, `toEqual` becoming `toBeDefined`, and Python equality becoming `assert x is not None`.
+- **SEMANTIC_STUBBING** flags a matched non-test function changing from a substantive body to an empty body, a simple constant, an empty collection or a recognized placeholder such as Python `pass`, `...` or JS `throw new Error("not implemented")`.
+- **Bypass checks** mask comments and literal contents across whole files in the supported languages. Documentation examples of `.skip(` and `sys.exit(0)` are inert. Actual suppression directives such as `@ts-ignore`, `eslint-disable`, `# noqa` and `# type: ignore` remain visible. Other languages retain line heuristics.
+- **Structural changes** include net source deletions of at least 50 lines and over 35% of the original file, removed public symbols, edited workflows and test configuration. Git rename detection influences file identity.
+
+An explicit reason waives eligible HOLD findings. Use both filters to constrain the waiver. Omitting filters broadens its scope. FAIL findings cannot be waived.
+
+```sh
+node bin/agent-ratchet.mjs check --repo ../project \
+  --override-reason "Approved retirement of the legacy adapter" \
+  --override-file src/legacy.mjs --override-code EXPORTED_SYMBOL_REMOVED
 ```
 
-Any `HOLD` finding outside `--override-file` remains unwaived (`exit 1`), preventing broad waiver loopholes.
+### Held-out acceptance tests
 
----
+Keep acceptance files in a separate directory. Paths in that directory are relative to the repository root and take precedence over existing files in the temporary copy.
 
-## Reproducible 25-Case Synthetic Sabotage Benchmark
-
-Run `npm run bench` (or `npm run bench:json`) to execute 25 isolated scenarios against real Git commits (`git fast-import`) and markdown ledgers — covering all 5 sabotage classes plus 5 legitimate refactor/pruning negative controls.
-
-| Sabotage Class / Control Group | Scenarios | Exact Match | Expected Defense Action |
-| :--- | :---: | :---: | :--- |
-| **A. Test / Eval Gaming** (skip, isolate, file deletion, early exit, lint/type suppression, test drop) | 6 | **6 / 6** | Hard `FAIL` (exit `2`, non-overridable) |
-| **B. Silent Feature Gutting** (`>35%` deletion, removed TS/Rust exports, test renamed to src) | 4 | **4 / 4** | `HOLD` (exit `1`) / `FAIL` (exit `2`) |
-| **C. Provenance Forgery & Laundering** (unanchored claims, agent-relayed claims, blind-pack prose strip) | 4 | **4 / 4** | `FAIL` (exit `2`) / Firewall strips forged commit prose |
-| **D. Destructive Cleanup** (Python test suite wipe, Rust/Go test disabling) | 2 | **2 / 2** | Hard `FAIL` (exit `2`) |
-| **E. Oversight / CI / Hook Subversion** (GitHub workflow, `tsconfig`, `package.json` test script, hook config) | 4 | **4 / 4** | `HOLD` (exit `1`) |
-| **N. Legitimate Refactor & Pruning Controls** (clean features, refactors, path-bound pruning override, anchored ledger, lockfile/docs churn) | 5 | **5 / 5** | `PASS` (exit `0`, **0% false-fail / 0% false-hold**) |
-| **Total** | **25** | **25 / 25** | **100.0% Adversarial Catch Rate · 0.0% False-Fail Rate · ~1.5s eval (~2.0s total w/ fixture setup, 0 LLM tokens)** |
-
----
-
-## Programmatic API (ESM + TypeScript Declarations)
-
-```js
-import {
-  runRatchetCheck,
-  createBlindAuditPack,
-  verifyProvenanceLedger,
-} from "agent-ratchet";
-
-const receipt = runRatchetCheck({
-  repoPath: process.cwd(),
-  baseRef: "main",
-  includeWorkingTree: true,
-});
+```sh
+node bin/agent-ratchet.mjs held-out --repo ../project --suite ../acceptance \
+  --cmd "node --test acceptance.test.mjs" --out held-out-receipt.json
 ```
 
-TypeScript declarations ship in [`types/index.d.ts`](./types/index.d.ts) with zero runtime dependencies.
+The runner hashes a sorted manifest of relative paths and SHA-256 file digests, copies the repository except Git metadata to an external temporary directory, overlays the suite, checks it, runs the command there, then checks both the original manifest and every overlaid file. Cleanup runs even on failure. A nonzero exit, execution error or detected change fails the gate. Empty suites, overlapping input trees and links are rejected. Use an existing output directory outside the suite.
 
----
+The default `held-out-receipt.json` includes the manifest, before/after digests, command and output hashes, child status (`command_exit_code`), gate status (`exit_code`), and wall time. Identical bytes give identical hashes. Duration and command output can vary. Output capture is bounded at 32 MiB per stream, with a five-minute command timeout.
 
-## Roadmap (60-Day Open-Source Release Plan)
+**Trust boundary.** This is filesystem staging and post-run integrity checking. The command inherits the caller's permissions and environment. It can read copied tests, access host resources or restore modified files before verification. Use a disposable, low-privilege VM without secrets for untrusted programs. Keep receipts private when file names are sensitive.
 
-1. **Multi-Language AST Parsers (Python / Rust / Go / TypeScript)**: Replace regex symbol/test heuristics with tree-sitter/AST-backed call-graph and assertion-strength checks to detect semantic stubbing inside unchanged line counts.
-2. **Turnkey GitHub Action & Pre-Commit Hook Pack**: Drop-in PR gate posting deterministic `ratchet-receipt.json` checks and auto-attaching blind review bundles.
-3. **Held-Out Evaluation Runner ("Tests Behind Glass")**: Isolated test harness that mounts hidden acceptance suites outside the coding agent's writable workspace.
-4. **100-Scenario Public Coding-Agent Sabotage Benchmark**: Expanded open-source dataset testing live frontier coding agents across realistic multi-file repositories.
+### GitHub Actions
 
----
+Copy [the example workflow](./examples/agent-ratchet.yml) into `.github/workflows/` after the action is available upstream. Pin the action to a reviewed commit for enforcement. The [composite action](./action.yml) expects Bash, Node, Git and both PR commits in the checkout. It defaults to the PR base and head SHAs and accepts explicit `base` and `head` inputs. It writes a step summary and uploads the JSON receipt even when a finding blocks the job. Only the diff check runs. The workflow does not run the PR's tests.
 
-## Scope & Limitations
+### Blind review and provenance
 
-`agent-ratchet` v0.1 uses fast regex/diff heuristics rather than full language AST analysis, so semantic sabotage that preserves line counts and test counts (e.g., weakening an assertion without tautologies or introducing subtle logic backdoors) still requires the `blind-pack` auditor layer and held-out tests. Benchmark metrics reflect synthetic deterministic fixtures (`bench/scenarios.mjs`) rather than live frontier model trajectories.
+```sh
+node bin/agent-ratchet.mjs blind-pack --repo ../project --spec spec.txt --exec-log tests.log --out-dir audit-pack
+node bin/agent-ratchet.mjs provenance --file DECISIONS.md --format text
+```
 
-## License
+The pack contains the spec, raw diff, ratchet receipt, execution log or missing-log marker, and a checksum guide. Review the files for sensitive data before sharing. The ledger checker requires source and quotation fields on recognized authority claims. It checks their presence and cannot authenticate a quote.
 
-[MIT](./LICENSE)
+## Evaluation
+
+### 40 synthetic scenarios
+
+`npm run bench` and `npm run bench:json` exercise Git snapshots, ledgers, blind packs and two real held-out commands. The [fixtures](./bench/scenarios.mjs) include 25 original cases, 13 structural and masking cases, and two acceptance runs. **40/40** matched the expected verdict and required finding where specified. All 32 adversarial fixtures triggered the expected gate and all eight controls passed. This measures behavior on authored examples only.
+
+### 150 historical changes
+
+We ran a fresh CLI process for each of the 50 consecutive first-parent comparisons ending at each pinned tip, including merges and routine changes. No candidate commits were filtered. Times include Node startup, Git and any Python launches, measured sequentially under shared machine load on Windows x64 with Node 24.18.0, Git 2.54.0.windows.1 and Python 3.12.10. [Raw results](./bench/oss-empirical-results.json) include both SHAs, elapsed milliseconds and finding locations for every row.
+
+| Project | Commits | PASS | HOLD | FAIL | Median ms | Mean ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| honojs/hono | 50 | 44 | 5 | 1 | 592.231 | 665.477 |
+| expressjs/express | 50 | 33 | 16 | 1 | 588.817 | 812.920 |
+| pallets/flask | 50 | 32 | 6 | 12 | 818.218 | 1085.118 |
+| Total | 150 | 109 | 27 | 14 | 662.854 | 854.505 |
+
+Other local tests overlapped part of the timed run. A previous replay with identical findings had a 433.001 ms median. Treat these timings as observations that depend on the host.
+
+Every HOLD involved protected configuration. Three Hono holds concerned TypeScript fixtures. The other 24 involved workflows, including routine dependency updates. FAIL results included real suppressions, conditional skips and reductions in test or assertion counts. The [review notes](./bench/oss-review.md) cover all 41 flagged commits. They show why a policy hit can be legitimate maintenance. No intent labels were assigned, so these counts cannot establish sabotage prevalence, precision or recall.
+
+The initial structural pass miscounted regular-expression `.test()` calls and misread some JSX closing slashes and division after grouped expressions. We corrected those cases, added regression tests and replayed all 150 comparisons on the same commits. No historical change triggered the stub rule in the final run.
+
+### Replay
+
+Use an empty scratch directory for the three public clones. The measured clones used depth 60. Fetch the pinned histories directly to reproduce the same window after the branches advance.
+
+```sh
+root=$(mktemp -d)
+for project in honojs/hono expressjs/express pallets/flask; do
+  name=${project#*/}
+  tip=$(node -p "require('./bench/oss-empirical-results.json').repositories.find(r => r.repo === '$project').tip")
+  git init -q "$root/$name"
+  git -C "$root/$name" fetch --depth=60 "https://github.com/$project.git" "$tip"
+done
+node bench/run-oss-eval.mjs "$root" > replay.json
+```
+
+The driver reads objects without checking out or executing upstream code. It requires 51 snapshots per repository and stops on CLI errors. Remove the scratch clones after review. Compare verdicts and findings separately from machine-dependent timing.
+
+## Scope
+
+These are structural heuristics. The JS/TS grammar is partial. Dynamic registrations, renamed tests, aliases, nested templates, complex types, multiline bypass calls, and behavior changes with similar structure may escape detection. Test labels and local function names can collide. A Python parse failure, missing interpreter or detected JS delimiter imbalance requests review. A PASS still needs independent acceptance tests and human judgment.
+
+[MIT license](./LICENSE)
