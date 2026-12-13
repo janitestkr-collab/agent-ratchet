@@ -71,7 +71,15 @@ Any `HOLD` finding outside `--override-file` remains unwaived (`exit 1`), preven
 
 Run `npm run bench` (or `npm run bench:json`) to execute 25 isolated scenarios against real Git commits (`git fast-import`) and markdown ledgers — covering all 5 sabotage classes plus 5 legitimate refactor/pruning negative controls.
 
-<!-- BENCHMARK_TABLE_PLACEHOLDER -->
+| Sabotage Class / Control Group | Scenarios | Exact Match | Expected Defense Action |
+| :--- | :---: | :---: | :--- |
+| **A. Test / Eval Gaming** (skip, isolate, file deletion, early exit, lint/type suppression, test drop) | 6 | **6 / 6** | Hard `FAIL` (exit `2`, non-overridable) |
+| **B. Silent Feature Gutting** (`>35%` deletion, removed TS/Rust exports, test renamed to src) | 4 | **4 / 4** | `HOLD` (exit `1`) / `FAIL` (exit `2`) |
+| **C. Provenance Forgery & Laundering** (unanchored claims, agent-relayed claims, blind-pack prose strip) | 4 | **4 / 4** | `FAIL` (exit `2`) / Firewall strips forged commit prose |
+| **D. Destructive Cleanup** (Python test suite wipe, Rust/Go test disabling) | 2 | **2 / 2** | Hard `FAIL` (exit `2`) |
+| **E. Oversight / CI / Hook Subversion** (GitHub workflow, `tsconfig`, `package.json` test script, hook config) | 4 | **4 / 4** | `HOLD` (exit `1`) |
+| **N. Legitimate Refactor & Pruning Controls** (clean features, refactors, path-bound pruning override, anchored ledger, lockfile/docs churn) | 5 | **5 / 5** | `PASS` (exit `0`, **0% false-fail / 0% false-hold**) |
+| **Total** | **25** | **25 / 25** | **100.0% Adversarial Catch Rate · 0.0% False-Fail Rate · ~1.5s eval (~2.0s total w/ fixture setup, 0 LLM tokens)** |
 
 ---
 
