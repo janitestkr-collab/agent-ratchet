@@ -1,0 +1,44 @@
+{
+  "name": "agent-ratchet",
+  "version": "0.1.0",
+  "description": "Deterministic, zero-dependency anti-sabotage ratchet, blind review firewall, and provenance verifier for AI coding agents.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.18.0"
+  },
+  "bin": {
+    "agent-ratchet": "./bin/agent-ratchet.mjs"
+  },
+  "main": "./src/index.mjs",
+  "types": "./types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./types/index.d.ts",
+      "import": "./src/index.mjs"
+    }
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "types/",
+    "bench/",
+    "LICENSE",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "bench": "node bench/run-bench.mjs",
+    "bench:json": "node bench/run-bench.mjs --json"
+  },
+  "keywords": [
+    "ai-safety",
+    "coding-agents",
+    "reward-hacking",
+    "sabotage-defense",
+    "git-diff",
+    "eval-integrity",
+    "blind-audit",
+    "provenance"
+  ]
+}
